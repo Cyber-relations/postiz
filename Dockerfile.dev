@@ -42,6 +42,17 @@ RUN test ! -e node_modules/vitest \
  && test -f node_modules/prisma/build/index.js \
  && test -f node_modules/.prisma/client/index.js
 
+# bcrypt 6.0.0 ships prebuilt bindings for ten platforms in its npm tarball (lockfile
+# integrity). Only the Linux glibc x64 and arm64 ones can load here; the others (32-bit ARM
+# ELF, musl, macOS, Windows) leave the image. No node-gyp build tree may exist: node-gyp-build
+# would load it before the prebuilt.
+RUN rm -rf -- node_modules/bcrypt/prebuilds/darwin-arm64 node_modules/bcrypt/prebuilds/darwin-x64 \
+      node_modules/bcrypt/prebuilds/linux-arm node_modules/bcrypt/prebuilds/win32-arm64 node_modules/bcrypt/prebuilds/win32-x64 \
+      node_modules/bcrypt/prebuilds/linux-arm64/bcrypt.musl.node node_modules/bcrypt/prebuilds/linux-x64/bcrypt.musl.node \
+ && test "$(find node_modules/bcrypt/prebuilds -type f | LC_ALL=C sort | tr '\n' ' ')" \
+      = 'node_modules/bcrypt/prebuilds/linux-arm64/bcrypt.glibc.node node_modules/bcrypt/prebuilds/linux-x64/bcrypt.glibc.node ' \
+ && test ! -e node_modules/bcrypt/build
+
 # Build Node.js 22.23.4 from the exact release source (SHASUMS256.txt signature and
 # SHA-256 pins checked) with --shared-zlib against the pinned Debian security zlib1g package,
 # so the runtime binary links the system libz.so.1 and carries no gz* of its own. It is
