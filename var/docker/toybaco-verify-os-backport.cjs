@@ -1,7 +1,10 @@
 'use strict';
 // Runtime installer and verifier for the OS source backports in the Postiz runtime
-// image (glibc). It never runs or suppresses a scanner. Driven by
-// config/postiz-os-backport.json, so each package is defined in one place.
+// image. It never runs or suppresses a scanner. Driven by
+// config/postiz-os-backport.json, so each package is defined in one place. The config
+// has no backport today: the glibc backport (CVE-2026-5435, CVE-2026-19499) was
+// retired when Debian shipped 2.41-12+deb13u5, and the runtime uses Debian's own
+// glibc and zlib.
 //
 //   --install <build-out-dir> <backport-config.json>
 //     Root-only, during the image build. Reads the builder stage's build-stamp.json
@@ -10,16 +13,20 @@
 //     base, for example a Debian point release or fix, fails closed with the
 //     TOYBACO_POSTIZ_OS_BACKPORT=BASE_MOVED line and needs a new review), checks
 //     the .deb bytes against the stamp, installs the rebuilt +toybaco1 package(s)
-//     with dpkg, saves the stamp under STAMP_DIR, and for glibc runs the runtime
-//     smoke against the installed libc and records the result.
+//     with dpkg and saves the stamp under STAMP_DIR. Nothing calls it while the
+//     config has no backport.
 //
 //   verify <backport-config.json>
 //     Verifies every configured backport is installed at its +toybaco1 version with
 //     the ABI unchanged (the real ELF DT_SONAME and machine of the shared object,
-//     in the package's own layout), reads each saved stamp and runtime record, and
-//     prints the combined installed-source proof (JSON on stdout) consumed by
-//     verify-postiz-os-backport-classification.mjs. The TOYBACO_POSTIZ_OS_BACKPORT=
-//     summary goes to stderr.
+//     in the package's own layout) and reads each saved stamp. For every retired
+//     backport it verifies Debian's own binaries: installed, of the runtime
+//     architecture, not a +toybaco rebuild, at or above the Debian fixed version
+//     (dpkg --compare-versions) and unmodified (dpkg --verify). It prints the combined
+//     proof (JSON on stdout) consumed by verify-postiz-os-backport-classification.mjs.
+//     The TOYBACO_POSTIZ_OS_BACKPORT= lines go to stderr; the first one always counts
+//     the backports, the retired backports and the binaries checked, and says NONE
+//     when nothing was checked.
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -29,13 +36,10 @@ const { spawnSync } = require('node:child_process');
 const POLICY = 'toybaco-postiz-os-source-backport-v1';
 const STAMP_DIR = '/usr/local/share/toybaco/os-backport';
 const stampPathFor = sourcePackage => path.join(STAMP_DIR, `${sourcePackage}-build-stamp.json`);
-const runtimeRecordPathFor = sourcePackage => path.join(STAMP_DIR, `${sourcePackage}-runtime-smoke.json`);
 // ELF e_machine per Debian architecture.
 const ELF_MACHINE = Object.freeze({ amd64: 62, arm64: 183 });
-const SMOKE_OUTPUT = /^glibc-smoke OK strfmon=\d+ getaddrinfo=0\n?$/;
 const HEX64 = /^[0-9a-f]{64}$/;
-// Debian glibc's biarch packages, which a nobiarch build must not produce.
-const BIARCH_PACKAGE = /^(?:libc6-(?:dev-)?(?:i386|x32|amd64)|lib32.*|libx32.*|lib64.*)$/;
+const DEBIAN_VERSION = /^(?:\d+:)?[0-9][A-Za-z0-9.+~-]*$/;
 
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
@@ -145,7 +149,20 @@ function excludedByDpkg(file, filters) {
 function validateConfig(configBytes) {
   const config = JSON.parse(configBytes);
   assert.equal(config.policy, POLICY, 'unexpected backport policy');
-  assert.ok(Array.isArray(config.packages) && config.packages.length >= 1, 'config has no packages');
+  // Zero backports is a valid config (every backport retired); a missing list is not.
+  assert.ok(Array.isArray(config.packages), 'config must list its backports (packages), even when there are none');
+  assert.ok(Array.isArray(config.retired_backports), 'config must list its retired backports, even when there are none');
+  assert.ok(config.runtime_base && typeof config.runtime_base.architecture === 'string', 'config must name the runtime architecture');
+  const backported = new Set(config.packages.flatMap(pkg => pkg.binary_packages || []));
+  for (const r of config.retired_backports) {
+    assert.ok(r.source_package && Array.isArray(r.binary_packages) && r.binary_packages.length >= 1,
+      'retired entry must name a source and binary packages');
+    assert.ok(Array.isArray(r.cves) && r.cves.length >= 1, 'retired entry must name its CVEs');
+    assert.match(String(r.debian_fixed_version), DEBIAN_VERSION, 'retired entry must name the Debian fixed version');
+    assert.doesNotMatch(r.debian_fixed_version, /toybaco/, 'the Debian fixed version must be Debian\'s own');
+    assert.match(String(r.retired_backport_version), /\+toybaco\d+$/, 'retired entry must name the retired +toybaco version');
+    for (const name of r.binary_packages) assert.ok(!backported.has(name), `${name} is both backported and retired`);
+  }
   for (const pkg of config.packages) {
     assert.ok(pkg.source_package && Array.isArray(pkg.binary_packages) && pkg.binary_packages.length >= 1,
       'package entry must name a source and binary packages');
@@ -174,38 +191,6 @@ function validateStamp(stamp, pkg) {
     assert.ok(entry && entry.file && HEX64.test(entry.sha256), `stamp lacks a .deb for ${name}`);
     const epochless = pkg.installed_fixed.replace(/^\d+:/, '');
     assert.equal(entry.file, `${name}_${epochless}_${stamp.architecture}.deb`, `stamp .deb name for ${name}`);
-  }
-  if (pkg.source_package === 'glibc') {
-    assert.equal(stamp.strfmon_regression_test, 'PASS', 'strfmon regression test must pass in the build');
-    assert.equal(stamp.smoke_compiles, true, 'the runtime smoke must have been compiled and linked');
-    assert.ok(stamp.smoke && stamp.smoke.file === 'glibc-smoke' && HEX64.test(stamp.smoke.sha256),
-      'stamp must carry the linked runtime smoke');
-    assert.equal(stamp.series_sha256, pkg.series_sha256, 'patch series bytes differ from the config');
-    assert.deepEqual(stamp.applied_series, pkg.patch_series, 'quilt applied series differs from the config');
-    assert.deepEqual(stamp.patch_commits, pkg.patch_commits, 'patch From: commits differ from the config');
-    for (const c of pkg.cves) {
-      assert.equal(stamp.upstream_fix_commits[c.cve], c.upstream_fix_commit, `${c.cve} fix commit`);
-    }
-    for (const [file, hashes] of Object.entries(pkg.patched_files)) {
-      assert.equal(stamp.patched_files[file].preimage_sha256, hashes.preimage_sha256, `stamp preimage ${file}`);
-      assert.equal(stamp.patched_files[file].postimage_sha256, hashes.postimage_sha256, `stamp postimage ${file}`);
-      assert.notEqual(hashes.preimage_sha256, hashes.postimage_sha256, `backport must change ${file}`);
-    }
-    assert.equal(stamp.elf.soname, pkg.soname, 'built shared object SONAME');
-    assert.equal(stamp.elf.machine, ELF_MACHINE[stamp.architecture], 'built shared object machine');
-    const env = stamp.build_environment;
-    assert.ok(env && env.apt_snapshot === pkg.build_apt_snapshot, 'build used the pinned apt snapshot');
-    assert.ok(HEX64.test(env.installed_packages_sha256) && env.installed_package_count > 0,
-      'build environment package list recorded');
-    assert.ok(Number.isInteger(env.snapshot_checked_packages) && env.snapshot_checked_packages > 0,
-      'every package apt installed was checked against the snapshot index');
-    assert.ok(Array.isArray(stamp.built_packages) && pkg.binary_packages.every(name => stamp.built_packages.includes(name)),
-      'the build lists the packages it produced');
-    assert.ok(!stamp.built_packages.some(name => BIARCH_PACKAGE.test(name)), 'no biarch package was built (nobiarch)');
-    if (pkg.build_environment_sha256 !== null) {
-      assert.equal(env.installed_packages_sha256, pkg.build_environment_sha256,
-        'build environment differs from the reviewed one');
-    }
   }
 }
 
@@ -236,6 +221,18 @@ function verifyLibrary(pkg, files, architecture, root = '/') {
     elf_machine: elf.machine, soname_unchanged: true };
 }
 
+// dpkg --verify of one package: no changed file, and a missing file only where the
+// image's dpkg path filters exclude it (documentation in the slim Debian base).
+function dpkgVerifyClean(name, filters) {
+  const verified = spawnSync('dpkg', ['--verify', name], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(verified.status, 0, `dpkg --verify ${name} failed`);
+  const unexpected = verified.stdout.split('\n').filter(Boolean).filter(line => {
+    const missing = /^missing\s+(?:c\s+)?(\/\S+)$/.exec(line);
+    return !(missing && excludedByDpkg(missing[1], filters));
+  });
+  assert.equal(unexpected.length, 0, `dpkg --verify ${name} reported changes: ${unexpected.join('; ')}`);
+}
+
 function verifyInstalled(pkg, architecture) {
   const binaries = {};
   const filters = dpkgPathFilters();
@@ -246,43 +243,60 @@ function verifyInstalled(pkg, architecture) {
     assert.equal(version, pkg.installed_fixed, `installed ${name} is not the backport: ${version}`);
     assert.equal(status, 'install ok installed', `installed ${name} status: ${status}`);
     assert.equal(arch, architecture, `installed ${name} architecture ${arch}`);
-    const verified = spawnSync('dpkg', ['--verify', name], { encoding: 'utf8', timeout: 120000 });
-    assert.equal(verified.status, 0, `dpkg --verify ${name} failed`);
-    const unexpected = verified.stdout.split('\n').filter(Boolean).filter(line => {
-      const missing = /^missing\s+(?:c\s+)?(\/\S+)$/.exec(line);
-      return !(missing && excludedByDpkg(missing[1], filters));
-    });
-    assert.equal(unexpected.length, 0, `dpkg --verify ${name} reported changes: ${unexpected.join('; ')}`);
+    dpkgVerifyClean(name, filters);
     binaries[name] = { version, status, architecture: arch };
   }
   const files = run('dpkg-query', ['-L', ...pkg.binary_packages]).split('\n').map(s => s.trim()).filter(Boolean);
   return { binaries, abi: verifyLibrary(pkg, files, architecture) };
 }
 
-// glibc only: run the linked smoke against the installed libc, plus ldd --version
-// and a Node dns.lookup through getaddrinfo, and record the result.
-function runtimeSmoke(outDir, stamp) {
-  const smoke = path.join(outDir, stamp.smoke.file);
-  const bytes = regularFile(smoke);
-  assert.equal(sha256(bytes), stamp.smoke.sha256, 'runtime smoke binary differs from the stamp');
-  const result = spawnSync(smoke, [], { encoding: 'utf8', timeout: 30000 });
-  assert.equal(result.status, 0, `runtime smoke failed: ${(result.stderr || '').trim()}`);
-  assert.match(result.stdout, SMOKE_OUTPUT, 'runtime smoke output');
-  const ldd = run('ldd', ['--version']).split('\n')[0].trim();
-  assert.match(ldd, /\b2\.41\b/, `ldd --version reports ${ldd}`);
-  const lookup = spawnSync(process.execPath, ['-e',
-    "require('node:dns').lookup('localhost',{family:4},(e,a)=>{if(e){console.error(e.code);process.exit(2)}console.log(a)})"],
-  { encoding: 'utf8', timeout: 30000 });
-  assert.equal(lookup.status, 0, `node dns.lookup failed: ${(lookup.stderr || '').trim()}`);
-  return { smoke_binary_sha256: stamp.smoke.sha256, smoke_exit: result.status,
-    smoke_stdout: result.stdout.trim(), ldd_version: ldd, node_dns_lookup: lookup.stdout.trim() };
+// A retired backport ships Debian's own package: every binary installed, of the
+// runtime architecture, not a +toybaco rebuild, at or above the Debian fixed version
+// and unmodified. `system` supplies the dpkg queries, so the rule is testable without
+// dpkg: query(name) -> {version, status, architecture}, atLeast(version, floor) ->
+// boolean (dpkg --compare-versions ge), verifyClean(name) throws on a changed file.
+function verifyRetired(entry, architecture, system) {
+  const binaries = {};
+  for (const name of entry.binary_packages) {
+    const { version, status, architecture: arch } = system.query(name);
+    assert.equal(status, 'install ok installed', `retired ${entry.source_package}: ${name} status ${status}`);
+    assert.equal(arch, architecture, `retired ${entry.source_package}: ${name} architecture ${arch}`);
+    assert.match(version, DEBIAN_VERSION, `retired ${entry.source_package}: ${name} version ${version}`);
+    if (/toybaco/.test(version)) {
+      throw new Error(`TOYBACO_POSTIZ_OS_BACKPORT=REBUILD_LEFT source=${entry.source_package} ${name}=${version}: `
+        + 'the retired backport is still installed; the image must ship Debian\'s own package');
+    }
+    if (!system.atLeast(version, entry.debian_fixed_version)) {
+      throw new Error(`TOYBACO_POSTIZ_OS_BACKPORT=BELOW_FIX source=${entry.source_package} ${name}=${version} `
+        + `debian_fixed=${entry.debian_fixed_version}: ${name} lacks the Debian fix for ${entry.cves.join(', ')}`);
+    }
+    system.verifyClean(name);
+    binaries[name] = { version, status, architecture: arch, at_or_above_debian_fixed: true, dpkg_verify: 'clean' };
+  }
+  return { source_package: entry.source_package, cves: [...entry.cves],
+    debian_fixed_version: entry.debian_fixed_version, binaries };
+}
+
+function dpkgSystem() {
+  const filters = dpkgPathFilters();
+  return {
+    query: name => ({ version: dpkgField(name, 'Version'), status: dpkgField(name, 'Status'),
+      architecture: dpkgField(name, 'Architecture') }),
+    atLeast: (version, floor) => {
+      const compared = spawnSync('dpkg', ['--compare-versions', version, 'ge', floor], { encoding: 'utf8', timeout: 60000 });
+      assert.ok(compared.status === 0 || compared.status === 1,
+        `dpkg --compare-versions ${version} ge ${floor} failed: ${(compared.stderr || '').trim()}`);
+      return compared.status === 0;
+    },
+    verifyClean: name => dpkgVerifyClean(name, filters),
+  };
 }
 
 function packageProof(pkg) {
   const stamp = JSON.parse(regularFile(stampPathFor(pkg.source_package)));
   validateStamp(stamp, pkg);
   const installed = verifyInstalled(pkg, stamp.architecture);
-  const proof = {
+  return {
     source_package: pkg.source_package,
     cves: pkg.cves.map(c => c.cve),
     installed_fixed: pkg.installed_fixed,
@@ -291,34 +305,42 @@ function packageProof(pkg) {
     binaries: installed.binaries,
     debs: stamp.debs,
   };
-  if (pkg.source_package === 'glibc') {
-    proof.strfmon_regression_test = stamp.strfmon_regression_test;
-    proof.smoke_compiles = stamp.smoke_compiles;
-    proof.patched_files = stamp.patched_files;
-    proof.build_environment = stamp.build_environment;
-    proof.runtime_smoke = JSON.parse(regularFile(runtimeRecordPathFor(pkg.source_package)));
-    assert.equal(proof.runtime_smoke.smoke_binary_sha256, stamp.smoke.sha256, 'runtime smoke record binary');
-  }
-  return proof;
 }
 
-function verify(configPath) {
-  const configBytes = regularFile(configPath);
+// The combined proof. `system` is injectable for the contract test; the image uses dpkg.
+function buildProof(configBytes, { packageProofOf = packageProof, system = null } = {}) {
   const config = validateConfig(configBytes);
+  const dpkg = system || (config.retired_backports.length ? dpkgSystem() : null);
   return {
     schema_version: 2,
     result: 'PASS',
     policy: POLICY,
     patch_config_sha256: sha256(configBytes),
     public_revision: process.env.TOYBACO_SOURCE_COMMIT || '',
-    packages: config.packages.map(packageProof),
+    packages: config.packages.map(packageProofOf),
+    retired: config.retired_backports.map(entry => verifyRetired(entry, config.runtime_base.architecture, dpkg)),
   };
 }
 
+const verify = configPath => buildProof(regularFile(configPath));
+
+// The first line always counts what was checked: PASS when at least one binary was
+// checked, NONE when the config named nothing to check (no backport, no retired one).
 function summary(proof) {
-  return proof.packages.map(p =>
-    `TOYBACO_POSTIZ_OS_BACKPORT=PASS ${p.source_package} ${Object.keys(p.binaries).map(n => `${n}=${p.binaries[n].version}`).join(' ')}`
-    + ` soname=${p.abi.soname} elf_soname=${p.abi.elf_soname} arch=${p.architecture}`).join('\n');
+  const retired = proof.retired || [];
+  const checked = proof.packages.reduce((n, p) => n + Object.keys(p.binaries).length, 0)
+    + retired.reduce((n, r) => n + Object.keys(r.binaries).length, 0);
+  const head = `TOYBACO_POSTIZ_OS_BACKPORT=${checked > 0 ? 'PASS' : 'NONE'} backports=${proof.packages.length}`
+    + ` retired=${retired.length} checked_binaries=${checked}`
+    + (checked > 0 ? '' : ' nothing_checked=true');
+  return [head,
+    ...proof.packages.map(p =>
+      `TOYBACO_POSTIZ_OS_BACKPORT=PASS ${p.source_package} ${Object.keys(p.binaries).map(n => `${n}=${p.binaries[n].version}`).join(' ')}`
+      + ` soname=${p.abi.soname} elf_soname=${p.abi.elf_soname} arch=${p.architecture}`),
+    ...retired.map(r =>
+      `TOYBACO_POSTIZ_OS_BACKPORT=RETIRED ${r.source_package} ${Object.keys(r.binaries).map(n => `${n}=${r.binaries[n].version}`).join(' ')}`
+      + ` debian_fixed=${r.debian_fixed_version} unmodified=true cves=${r.cves.join(',')}`),
+  ].join('\n');
 }
 
 // Every binary of the base must be the exact reviewed prior version. Another version
@@ -360,12 +382,6 @@ function install(outDir, configPath) {
   const saved = stampPathFor(pkg.source_package);
   fs.writeFileSync(saved, stampBytes, { mode: 0o444 });
   fs.chmodSync(saved, 0o444);
-  if (pkg.source_package === 'glibc') {
-    const record = runtimeSmoke(outDir, stamp);
-    const recordPath = runtimeRecordPathFor(pkg.source_package);
-    fs.writeFileSync(recordPath, JSON.stringify(record, null, 2) + '\n', { mode: 0o444 });
-    fs.chmodSync(recordPath, 0o444);
-  }
   return packageProof(pkg);
 }
 
@@ -377,8 +393,8 @@ function parseCli(args) {
   throw new Error('usage: verify-os-backport.cjs [--install <build-out-dir> <config.json> | verify <config.json>]');
 }
 
-module.exports = { POLICY, STAMP_DIR, ELF_MACHINE, stampPathFor, runtimeRecordPathFor, validateConfig,
-  validateStamp, verifyLibrary, readElf, dpkgPathFilters, excludedByDpkg, assertReviewedBase, parseCli };
+module.exports = { POLICY, STAMP_DIR, ELF_MACHINE, stampPathFor, validateConfig, validateStamp, verifyLibrary,
+  verifyRetired, buildProof, summary, readElf, dpkgPathFilters, excludedByDpkg, assertReviewedBase, parseCli };
 
 if (require.main === module) {
   let cli;
@@ -390,7 +406,7 @@ if (require.main === module) {
   }
   try {
     if (cli.mode === 'install') {
-      console.error(summary({ packages: [install(cli.outDir, cli.config)] }));
+      console.error(summary({ packages: [install(cli.outDir, cli.config)], retired: [] }));
     } else {
       const proof = verify(cli.config);
       process.stdout.write(JSON.stringify(proof, null, 2) + '\n');

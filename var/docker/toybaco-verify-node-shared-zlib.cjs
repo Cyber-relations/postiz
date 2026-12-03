@@ -171,7 +171,8 @@ function validateStamp(stamp) {
   assert.ok(HEX64.test(stamp.build_environment.installed_packages_sha256), 'stamp build environment');
   assert.ok(Number.isInteger(stamp.build_environment.snapshot_checked_packages)
     && stamp.build_environment.snapshot_checked_packages > 0, 'stamp: every apt package was checked against the snapshot');
-  // The resource record behind make -j, and the native build order glibc -> node.
+  // The resource record behind make -j. Node is the only native build: the stamp
+  // carries no glibc-backport build order since that backport was retired.
   const r = stamp.resources;
   assert.ok(r && Number.isInteger(r.jobs) && r.jobs >= 1, 'stamp resources: jobs');
   for (const bound of ['nproc', 'cpu_quota', 'jobs_by_memory', 'max_jobs']) {
@@ -183,8 +184,7 @@ function validateStamp(stamp) {
   assert.ok(Number.isInteger(r.disk_available_mib) && r.disk_available_mib >= r.min_disk_mib, 'stamp resources: disk');
   assert.ok(['pass', 'not_provided'].includes(r.deadline_check), 'stamp resources: deadline check');
   assert.equal(stamp.build.jobs, r.jobs, 'stamp build jobs');
-  assert.equal(stamp.ordering && stamp.ordering.after, 'glibc-backport', 'stamp native build order');
-  assert.ok(HEX64.test(stamp.ordering.glibc_build_stamp_sha256), 'stamp glibc build stamp hash');
+  assert.equal(stamp.ordering, undefined, 'stamp: no glibc-backport build order (the glibc backport is retired)');
 }
 
 function mappedLibz() {
@@ -225,7 +225,6 @@ function verify(stampPath) {
     zlib: { versions_zlib: process.versions.zlib, mapped: libz[0], sha256: libzSha, zlib1g: zlibVersion },
     build: { zlib_tests: stamp.zlib_tests, seconds: stamp.build.seconds, jobs: stamp.build.jobs },
     resources: stamp.resources,
-    ordering: stamp.ordering,
     gz_addon_poc: stamp.gz_addon_poc,
   };
 }
@@ -335,7 +334,7 @@ if (require.main === module) {
         + ` versions.zlib=${proof.zlib.versions_zlib} build_seconds=${proof.build.seconds} jobs=${proof.build.jobs}`
         + ` (nproc=${proof.resources.nproc} cpu_quota=${proof.resources.cpu_quota} usable_mib=${proof.resources.usable_mib}`
         + ` jobs_by_memory=${proof.resources.jobs_by_memory} disk_mib=${proof.resources.disk_available_mib}`
-        + ` deadline_check=${proof.resources.deadline_check}) after=${proof.ordering.after}`
+        + ` deadline_check=${proof.resources.deadline_check})`
         + ` gz_addon_poc=${proof.gz_addon_poc.direct_write_path}/${proof.gz_addon_poc.gz_bindings_to_libz}`
         + ` two_sided=patched${proof.gz_addon_poc.two_sided.patched_exit}/unpatched${proof.gz_addon_poc.two_sided.unpatched_exit}`);
     } else {

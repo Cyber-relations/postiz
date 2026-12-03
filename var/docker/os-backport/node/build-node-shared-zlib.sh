@@ -2,7 +2,7 @@
 # Build and test Node against the exact Debian security package used by the runtime.
 # The signed Node source release, ELF dependencies, Node zlib suite, native addon
 # and two-sided AddressSanitizer reproducer are checked before recording the build.
-# Usage: build-node-shared-zlib.sh <node-dir> <glibc-out-dir> <zlib-src-dir> <out-dir>
+# Usage: build-node-shared-zlib.sh <node-dir> <zlib-src-dir> <out-dir>
 # Environment: TOYBACO_NODE_BUILD_DEADLINE_EPOCH (optional, Unix seconds). When set, the
 # build fails closed unless the estimated time fits before it; when unset, the stamp
 # records that no deadline was checked.
@@ -14,10 +14,10 @@ export LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
 log() { printf '[node-shared-zlib] %s\n' "$*"; }
 die() { log "$2"; exit "$1"; }
 
+[ "$#" -eq 3 ] || die 64 'usage: build-node-shared-zlib.sh <node-dir> <zlib-src-dir> <out-dir>'
 NODE_DIR="$(cd "${1:?node dir}" && pwd -P)"
-GLIBC_OUT="$(cd "${2:?glibc-backport out dir}" && pwd -P)"
-ZLIB_SRC_DIR="$(cd "${3:?zlib backport source dir}" && pwd -P)"
-OUT_DIR="${4:?out dir}"
+ZLIB_SRC_DIR="$(cd "${2:?zlib backport source dir}" && pwd -P)"
+OUT_DIR="${3:?out dir}"
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
 
@@ -57,8 +57,6 @@ ZLIB_DEV_SOURCE='zlib'
 # Debian security headers include the crc32 documentation correction.
 ZLIB_H_SHA256='55190843e28bfeb23d0fc1afb7d067f4443462b42ad81515cc80872da71c95bf'
 
-GLIBC_FIXED='2.41-12+deb13u4+toybaco1'
-
 # make -j: min(nproc, cgroup cpu.max quota, (usable memory - reserve) / per job, cap).
 # Usable memory is MemAvailable, lowered to cgroup memory.max - memory.current when the
 # container has a limit. Node's BUILDING.md (v22.23.4): "at least 8GB of RAM is typically
@@ -89,22 +87,6 @@ SYSTEM_LIBZ="/usr/lib/$MULTIARCH/libz.so.1"
 
 log 'verifying the vendored release key bytes'
 printf '%s  %s\n' "$RELEASE_KEY_SHA256" "$NODE_DIR/$RELEASE_KEY_FILE" | sha256sum -c -
-
-log 'checking the glibc-backport stage output (native build order glibc -> node)'
-"$REFERENCE_NODE" - "$GLIBC_OUT" "$GLIBC_FIXED" <<'EOF'
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const [dir, fixed] = process.argv.slice(2);
-const file = path.join(dir, 'build-stamp.json');
-const stat = fs.lstatSync(file);
-assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'glibc build stamp must be a regular file');
-const stamp = JSON.parse(fs.readFileSync(file, 'utf8'));
-assert.equal(stamp.source_package, 'glibc');
-assert.equal(stamp.installed_fixed, fixed);
-assert.equal(stamp.strfmon_regression_test, 'PASS');
-EOF
-glibc_stamp_sha="$(sha256sum "$GLIBC_OUT/build-stamp.json" | cut -d' ' -f1)"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -564,7 +546,6 @@ const stamp = {
     remaining_minutes: $remaining_minutes, deadline_check: '$deadline_check',
     cgroup_memory_peak_mib_after_make: '$memory_peak_mib', build_tree_mib_after_make: $build_tree_mib,
   },
-  ordering: { after: 'glibc-backport', glibc_installed_fixed: '$GLIBC_FIXED', glibc_build_stamp_sha256: '$glibc_stamp_sha' },
   build_environment: { apt_snapshot: '$APT_SNAPSHOT', installed_packages_sha256: '$build_env_sha',
     installed_package_count: $build_env_count, snapshot_checked_packages: $snapshot_checked },
   debian_zlib: { installed_fixed: '$ZLIB_FIXED', deb: '$ZLIB_DEB', deb_sha256: '$ZLIB_DEB_SHA256',
