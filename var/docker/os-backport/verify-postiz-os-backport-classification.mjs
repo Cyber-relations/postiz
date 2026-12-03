@@ -6,20 +6,24 @@
 //
 // Each row gets exactly one disposition:
 //   backported           a reviewed CVE on a reviewed binary package at the
-//                        verified +toybaco1 source backport (
-//                        libc6 / libc-bin for CVE-2026-5435 and
-//                        CVE-2026-19499). The code is fixed; the version-based
-//                        finding stays because Debian trixie has no fixed version.
+//                        verified +toybaco1 source backport (none today: the
+//                        glibc backport for CVE-2026-5435 and CVE-2026-19499
+//                        was retired when Debian shipped 2.41-12+deb13u5). The
+//                        code is fixed; the version-based finding stays because
+//                        Debian has no fixed version.
 //   fixed_unapplied      the scanner names a fixed version that the image lacks
 //                        (any package; FAIL, the same meaning as the push gate).
-//   reviewed_unexpected  any other row on a reviewed package (zlib1g, libc6,
-//                        libc-bin): FAIL until reviewed.
+//   reviewed_unexpected  any other row on a reviewed package (zlib1g, and libc6 /
+//                        libc-bin of the retired glibc backport): FAIL until reviewed.
 //   unreviewed_unfixed   an unfixed row on a package nobody has reviewed yet:
 //                        counted and listed; FAIL only when STRICT_UNREVIEWED.
 //
 // The backport set is pinned in code (BACKPORTS); widening it needs a review here,
-// not only in the config. The pinned push-gate Trivy (--ignore-unfixed=true) is a
-// separate step and is not changed by this classification.
+// not only in the config. A retired backport (RETIRED_BACKPORTS) ships Debian's own
+// package: the in-image proof shows each binary installed, unmodified and at or above
+// the Debian fixed version, and the scanned inventory must carry that same version.
+// The pinned push-gate Trivy (--ignore-unfixed=true) is a separate step and is not
+// changed by this classification.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
@@ -33,16 +37,17 @@ export const POLICY = 'toybaco-postiz-os-source-backport-v1';
 // The reviewed source backports, pinned in code. Each names the source package, the
 // binary packages whose rows are backported, the CVEs, and the fixed upstream
 // commit per CVE. Adding or widening one requires a review here and in the config.
-export const BACKPORTS = Object.freeze({
+// Empty since the glibc backport was retired (docs/postiz-os-backport-policy.md).
+export const BACKPORTS = Object.freeze({});
+// Backports retired by the exit procedure, pinned in code: Debian's fixed package
+// replaced the +toybaco1 rebuild. Their binaries stay reviewed packages, so any
+// Critical/High row on them still fails until reviewed.
+export const RETIRED_BACKPORTS = Object.freeze({
   glibc: Object.freeze({
     binary_packages: Object.freeze(['libc6', 'libc-bin']),
-    installed_fixed: '2.41-12+deb13u4+toybaco1',
-    soname: 'libc.so.6',
-    soname_layout: 'file',
-    cves: Object.freeze({
-      'CVE-2026-5435': '0e8c56b386d72ba2ddf15784423f2e894c63a241',
-      'CVE-2026-19499': '5256941bc811248670eda4636dccd0a390d34dec',
-    }),
+    cves: Object.freeze(['CVE-2026-5435', 'CVE-2026-19499']),
+    retired_backport_version: '2.41-12+deb13u4+toybaco1',
+    debian_fixed_version: '2.41-12+deb13u5',
   }),
 });
 // The exact raw scan: fixed+unfixed, Critical/High, OS and language packages, full
@@ -55,7 +60,6 @@ export const SCANNER_ARGS = Object.freeze([
 const SEVERITIES = ['CRITICAL', 'HIGH'];
 // ELF e_machine for the published architecture.
 const ELF_MACHINE = Object.freeze({ amd64: 62, arm64: 183 });
-const SMOKE_OUTPUT = /^glibc-smoke OK strfmon=\d+ getaddrinfo=0$/;
 // Unfixed rows on packages nobody has reviewed are counted but do not fail the
 // publisher yet. Switch to true (a reviewed code change, no environment flag) after
 // the reachability review of the 9 open advisories (45 rows measured on 2026-10-15)
@@ -79,7 +83,9 @@ const fixAvailable = finding => Boolean(finding.FixedVersion) || finding.Status 
 // while vulnerability rows carry the full epoch:version-release string.
 const debianVersion = pkg => `${pkg.Epoch ? `${pkg.Epoch}:` : ''}${pkg.Version}${pkg.Release ? `-${pkg.Release}` : ''}`;
 
-export const reviewedPackages = () => new Set(['zlib1g', ...Object.values(BACKPORTS).flatMap(b => b.binary_packages)]);
+export const reviewedPackages = () => new Set(['zlib1g',
+  ...Object.values(RETIRED_BACKPORTS).flatMap(r => r.binary_packages),
+  ...Object.values(BACKPORTS).flatMap(b => b.binary_packages)]);
 // (cve, binaryPackage) -> the backport source entry that covers it, or undefined.
 export function backportFor(cve, binaryPackage) {
   for (const [source, b] of Object.entries(BACKPORTS)) {
@@ -95,10 +101,22 @@ export function validateConfig(config) {
   assert.equal(config.image, IMAGE);
   assert.equal(config.runtime_base.debian_release, 'trixie');
   assert.equal(config.runtime_base.architecture, 'amd64');
-  assert.deepEqual(array(config.deferred_findings), [], 'glibc is backported, not deferred; no deferrals remain');
+  assert.deepEqual(array(config.deferred_findings), [], 'no deferrals remain');
   equal(config.debian_runtime_packages, { zlib1g: '1:1.3.dfsg+really1.3.1-1+deb13u1' }, 'reviewed Debian security package');
-  const sources = config.packages.map(p => p.source_package);
+  const sources = array(config.packages).map(p => p.source_package);
   equal([...sources].sort(), Object.keys(BACKPORTS).sort(), 'config packages match the pinned backport set');
+  const retired = array(config.retired_backports);
+  equal(retired.map(r => r.source_package).sort(), Object.keys(RETIRED_BACKPORTS).sort(),
+    'config retired backports match the pinned retired set');
+  for (const r of retired) {
+    const pinned = RETIRED_BACKPORTS[r.source_package];
+    assert.ok(!BACKPORTS[r.source_package], `${r.source_package} is both backported and retired`);
+    equal([...r.binary_packages].sort(), [...pinned.binary_packages].sort(), `retired ${r.source_package} binary packages`);
+    equal([...r.cves].sort(), [...pinned.cves].sort(), `retired ${r.source_package} CVEs`);
+    assert.equal(r.retired_backport_version, pinned.retired_backport_version, `retired ${r.source_package} backport version`);
+    assert.equal(r.debian_fixed_version, pinned.debian_fixed_version, `retired ${r.source_package} Debian fixed version`);
+    assert.doesNotMatch(r.debian_fixed_version, /toybaco/, `retired ${r.source_package} fixed version is Debian's own`);
+  }
   for (const pkg of config.packages) {
     const b = BACKPORTS[pkg.source_package];
     assert.ok(b, `unreviewed source package ${pkg.source_package}`);
@@ -109,13 +127,6 @@ export function validateConfig(config) {
     assert.equal(pkg.scanner_remains_unfixed, true);
     assert.equal(pkg.soname, b.soname);
     assert.equal(pkg.soname_layout, b.soname_layout, `${pkg.source_package} soname layout`);
-    if (pkg.source_package === 'glibc') {
-      assert.match(pkg.build_apt_snapshot, /^\d{8}T\d{6}Z$/, 'glibc build pins an apt snapshot');
-      assert.ok(pkg.build_environment_sha256 === null || /^[0-9a-f]{64}$/.test(pkg.build_environment_sha256));
-      hash(pkg.series_sha256);
-      equal(pkg.patch_commits.slice(-2), [b.cves['CVE-2026-5435'], b.cves['CVE-2026-19499']],
-        'glibc series ends with the two fix commits');
-    }
     const cves = pkg.cves.map(c => c.cve);
     equal([...cves].sort(), Object.keys(b.cves).sort(), `${pkg.source_package} CVEs`);
     for (const c of pkg.cves) assert.equal(c.upstream_fix_commit, b.cves[c.cve], `${c.cve} fix commit`);
@@ -128,8 +139,8 @@ export function validateConfig(config) {
 }
 
 // The in-image proof printed by postiz/runtime/verify-os-backport.cjs: every
-// configured backport installed at +toybaco1 with the ABI unchanged, plus the
-// package-specific evidence (zlib reproducer; glibc strfmon regression test).
+// configured backport installed at +toybaco1 with the ABI unchanged, and every
+// retired backport shipped as Debian's own package at or above its fixed version.
 export function validateProof(proof, config, configSha, context) {
   assert.equal(proof.schema_version, 2);
   assert.equal(proof.result, 'PASS');
@@ -154,28 +165,35 @@ export function validateProof(proof, config, configSha, context) {
       assert.equal(p.binaries[name].version, b.installed_fixed, `${name} installed at the backport`);
       assert.equal(p.binaries[name].status, 'install ok installed', `${name} installed`);
     }
-    if (p.source_package === 'glibc') {
-      assert.equal(p.strfmon_regression_test, 'PASS', 'glibc strfmon regression test must pass');
-      assert.equal(p.smoke_compiles, true);
-      const glibcConfig = config.packages.find(x => x.source_package === 'glibc');
-      assert.equal(p.build_environment.apt_snapshot, glibcConfig.build_apt_snapshot, 'glibc built from the pinned snapshot');
-      hash(p.build_environment.installed_packages_sha256);
-      assert.ok(Number.isInteger(p.build_environment.snapshot_checked_packages) && p.build_environment.snapshot_checked_packages > 0,
-        'glibc build dependencies were checked against the snapshot index');
-      if (glibcConfig.build_environment_sha256 !== null) {
-        assert.equal(p.build_environment.installed_packages_sha256, glibcConfig.build_environment_sha256,
-          'glibc build environment differs from the reviewed one');
-      }
-      const smoke = p.runtime_smoke;
-      assert.ok(smoke, 'glibc runtime smoke must have run in the runtime stage');
-      assert.equal(smoke.smoke_exit, 0, 'glibc runtime smoke must exit 0');
-      assert.match(smoke.smoke_stdout, SMOKE_OUTPUT, 'glibc runtime smoke output');
-      assert.match(smoke.ldd_version, /\b2\.41\b/, 'ldd reports glibc 2.41');
-      assert.ok(typeof smoke.node_dns_lookup === 'string' && smoke.node_dns_lookup.length > 0, 'Node dns.lookup resolved');
-      hash(smoke.smoke_binary_sha256);
-      for (const file of Object.keys(p.patched_files)) {
-        assert.notEqual(p.patched_files[file].preimage_sha256, p.patched_files[file].postimage_sha256);
-      }
+  }
+  const retired = array(proof.retired);
+  equal(retired.map(r => r.source_package).sort(), Object.keys(RETIRED_BACKPORTS).sort(),
+    'proof covers every retired backport');
+  for (const r of retired) {
+    const pinned = RETIRED_BACKPORTS[r.source_package];
+    assert.ok(pinned, `proof names an unreviewed retired source ${r.source_package}`);
+    assert.equal(r.debian_fixed_version, pinned.debian_fixed_version, `${r.source_package} Debian fixed version`);
+    equal([...array(r.cves)].sort(), [...pinned.cves].sort(), `retired ${r.source_package} proof CVEs`);
+    equal(Object.keys(r.binaries).sort(), [...pinned.binary_packages].sort(), `retired ${r.source_package} binaries`);
+    for (const name of pinned.binary_packages) {
+      const bin = r.binaries[name];
+      assert.equal(bin.status, 'install ok installed', `${name} installed`);
+      assert.equal(bin.architecture, config.runtime_base.architecture, `${name} architecture`);
+      assert.doesNotMatch(bin.version, /toybaco/, `${name} must be Debian's own package, not a rebuild`);
+      assert.equal(bin.at_or_above_debian_fixed, true, `${name} must be at or above ${pinned.debian_fixed_version}`);
+      assert.equal(bin.dpkg_verify, 'clean', `${name} must be unmodified (dpkg --verify)`);
+    }
+  }
+}
+
+// The scanned inventory carries each retired backport's binaries at exactly the
+// version the in-image proof checked against the Debian fixed version.
+export function validateRetiredInventory(report, proof) {
+  const osPackages = array(report.Results).filter(r => r.Class === 'os-pkgs').flatMap(r => r.Packages || []);
+  for (const r of array(proof.retired)) {
+    for (const [name, bin] of Object.entries(r.binaries)) {
+      assert.equal(debianVersion(one(osPackages.filter(p => p.Name === name), `one inventoried ${name}`)), bin.version,
+        `inventoried ${name} must be the version the in-image proof checked`);
     }
   }
 }
@@ -244,6 +262,7 @@ export function evaluate(input, { strictUnreviewed = STRICT_UNREVIEWED } = {}) {
   validateConfig(config);
   validateProof(proof, config, configSha, context);
   validateScannerArgs(scannerArgs);
+  validateRetiredInventory(raw, proof);
   const rows = classifyRawReport(raw, rawExit, config)
     .sort((a, b) => ORDER.indexOf(a.disposition) - ORDER.indexOf(b.disposition)
       || a.package.localeCompare(b.package) || a.vulnerability.localeCompare(b.vulnerability));
@@ -280,6 +299,10 @@ export function evaluate(input, { strictUnreviewed = STRICT_UNREVIEWED } = {}) {
     rows,
     backported_cves_observed: [...backportedCves].sort(),
     backported_cves_not_observed: [...expectedCves].filter(c => !backportedCves.has(c)).sort(),
+    backport_sources: Object.keys(BACKPORTS).sort(),
+    retired_backports: proof.retired.map(r => ({ source_package: r.source_package, cves: [...r.cves],
+      debian_fixed_version: r.debian_fixed_version,
+      installed: Object.fromEntries(Object.entries(r.binaries).map(([name, bin]) => [name, bin.version])) })),
     patch_config_sha256: hash(configSha),
     installed_source_proof: proof,
     raw_report: raw,
@@ -296,7 +319,10 @@ export function summary(result) {
     + ` reviewed_unexpected=${c.reviewed_unexpected} raw_critical=${c.raw_critical} raw_high=${c.raw_high}`
     + ` strict_unreviewed=${result.strict_unreviewed}`
     + ` backported_cves=${result.backported_cves_observed.join(',') || '-'}`
-    + ` not_observed=${result.backported_cves_not_observed.join(',') || '-'}`;
+    + ` not_observed=${result.backported_cves_not_observed.join(',') || '-'}`
+    + ` backport_sources=${result.backport_sources.length}`
+    + ` retired=${result.retired_backports.map(r => `${r.source_package}(${Object.entries(r.installed)
+      .map(([name, version]) => `${name}=${version}`).join(',')}>=${r.debian_fixed_version})`).join(',') || '-'}`;
   return [head, ...result.rows.map(r => `PZ_OS_CVE_ROW ${r.disposition} ${r.package} ${r.vulnerability}`
     + ` ${r.severity} status=${r.status || '-'} installed=${r.installed_version}`
     + ` fixed=${r.fixed_version || '-'}`)].join('\n');
