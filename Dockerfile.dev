@@ -68,13 +68,14 @@ FROM nginx:1.30.6@sha256:eb1c896deef834f4e056829fd6dadac8305501f16cc71ba65fb252c
 ARG NEXT_PUBLIC_VERSION
 ARG TOYBACO_SOURCE_COMMIT
 ARG TOYBACO_SOURCE_TREE
+ARG TOYBACO_SOURCE_ARCHIVE_SHA256
 ENV NEXT_PUBLIC_VERSION=${NEXT_PUBLIC_VERSION} \
     NODE_ENV=production \
     NODE_VERSION=22.23.4 \
     HOME=/www
-LABEL org.opencontainers.image.source="https://github.com/Cyber-relations/postiz" \
-      org.opencontainers.image.revision="${TOYBACO_SOURCE_COMMIT}" \
-      jp.toybaco.source.tree="${TOYBACO_SOURCE_TREE}"
+LABEL org.opencontainers.image.revision="${TOYBACO_SOURCE_COMMIT}" \
+      jp.toybaco.source.tree="${TOYBACO_SOURCE_TREE}" \
+      jp.toybaco.source.archive.sha256="${TOYBACO_SOURCE_ARCHIVE_SHA256}"
 
 USER root
 
