@@ -5,7 +5,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
-// toybaco_source_archive_offer_v1: the corresponding source of the running build, for signed-in users only.
+// toybaco_source_archive_offer_v1: the corresponding source of the running build, for every user (no sign-in).
 // The publisher stores `git archive` of the exact commit (no history) at postiz/<commit>.tar.gz before it builds
 // the image, and the image carries that commit as NEXT_PUBLIC_VERSION. Nothing here comes from the request.
 export const TOYBACO_SOURCE_ARCHIVE_TTL_SECONDS = 300;

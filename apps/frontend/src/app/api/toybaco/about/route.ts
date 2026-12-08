@@ -6,7 +6,7 @@ export function GET() {
 <details><summary>ライセンス情報</summary><p>トイバコは以下のオープンソースソフトウェアを利用しています。各ソフトウェアと第三者の権利表示・ライセンスは、それぞれのソースに含まれます。</p>
 <h2>問い合わせ対応</h2><p>Chatwoot（MIT。第三者コンポーネントなどの個別条件はライセンス本文を参照）</p>
 <a href="https://github.com/chatwoot/chatwoot/blob/b354a9550e1fb59fa537a9c384232cb076213e72/LICENSE" target="_blank" rel="noopener noreferrer">ライセンスを読む</a>
-<h2>投稿管理</h2><p>Postiz 改変版（AGPL-3.0）。稼働中の版の対応ソースは、ログインした状態でダウンロードできます。</p><a href="/api/toybaco/source" target="_blank" rel="noopener noreferrer">稼働中の版の対応ソースをダウンロード</a>
+<h2>投稿管理</h2><p>Postiz 改変版（AGPL-3.0）</p><a href="/api/toybaco/source" target="_blank" rel="noopener noreferrer">稼働中の版の対応ソースをダウンロード</a>
 <a href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noopener noreferrer">AGPL-3.0 の本文を読む</a>
 </details></main></body></html>`, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" } });
 }

@@ -67,7 +67,6 @@ const authenticatedController = [
   NotificationsController,
   CopilotController,
   ToybacoPostDraftsController,
-  ToybacoSourceController,
   WebhookController,
   SignatureController,
   AutopostController,
@@ -97,6 +96,7 @@ const authenticatedController = [
         EnterpriseController,
         NoAuthIntegrationsController,
         OAuthController,
+        ToybacoSourceController,
         ...authenticatedController,
       ],
   providers: [

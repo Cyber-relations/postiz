@@ -2,9 +2,9 @@ import { Controller, Get, Res } from '@nestjs/common';
 import { Response } from 'express';
 import { toybacoSourceArchiveUrl } from '@gitroom/nestjs-libraries/toybaco/source-archive-offer';
 
-// The corresponding source (AGPL-3.0) of the running build. This controller is in the
-// authenticated controller list, so AuthMiddleware answers 401 before it runs when the
-// request carries no valid session.
+// The corresponding source (AGPL-3.0) of the running build, for everyone who uses the service over the
+// network, signed in or not. This controller is not in the authenticated controller list, so it reads no
+// session; nginx limits each client address to a few requests a minute, since each link starts a download.
 @Controller('/toybaco/source')
 export class ToybacoSourceController {
   @Get('/')
