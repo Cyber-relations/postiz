@@ -27,6 +27,7 @@ import { ExtractContentService } from '@gitroom/nestjs-libraries/openai/extract.
 import { CodesService } from '@gitroom/nestjs-libraries/services/codes.service';
 import { CopilotController } from '@gitroom/backend/api/routes/copilot.controller';
 import { ToybacoPostDraftsController } from '@gitroom/backend/api/routes/toybaco-post-drafts.controller';
+import { ToybacoSourceController } from '@gitroom/backend/api/routes/toybaco-source.controller';
 import { PublicController } from '@gitroom/backend/api/routes/public.controller';
 import { RootController } from '@gitroom/backend/api/routes/root.controller';
 import { TrackService } from '@gitroom/nestjs-libraries/track/track.service';
@@ -66,6 +67,7 @@ const authenticatedController = [
   NotificationsController,
   CopilotController,
   ToybacoPostDraftsController,
+  ToybacoSourceController,
   WebhookController,
   SignatureController,
   AutopostController,
